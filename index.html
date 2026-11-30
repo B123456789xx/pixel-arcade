@@ -274,7 +274,8 @@ body{background:var(--bg);color:var(--ink);font-family:"Press Start 2P",ui-monos
   function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } }
 
   function makeCircle(ctx, cx, cy, r, col) { ctx.fillStyle = col; for (let y = -r; y <= r; y++) { const w = Math.floor(Math.sqrt(r * r - y * y)); ctx.fillRect(Math.round(cx - w), Math.round(cy + y), w * 2 + 1, 1); } }
-  window.PX = { makeCircle, setup, loop, input, text, textW, sfx, jingle, makeSprite, outline, flip, rot90, ell, particles, button, rng, dailySeed, clamp, lerp, turnTo, load, save, toggleMute() { muted = !muted; return muted; } };
+  function buzz(ms) { try { if (!muted && navigator.vibrate) navigator.vibrate(ms); } catch (_) { } }
+  window.PX = { buzz, makeCircle, setup, loop, input, text, textW, sfx, jingle, makeSprite, outline, flip, rot90, ell, particles, button, rng, dailySeed, clamp, lerp, turnTo, load, save, toggleMute() { muted = !muted; return muted; } };
 })();
 
 const GAMES = {
@@ -360,7 +361,8 @@ const GOAL = [0, 1].map(f => PX.outline(PX.makeSprite(16, 16, p => {
 
 // ================== SPIELZUSTAND ==================
 let state = 'menu', grid, train, queue, rand, prand, score, delivered, elapsed, countdown, crashInfo, seed, isDaily, best;
-let shake = 0, T = 0, floats = [], spawnT = 0, starT = 0, level = 1, sel = 0, goal = null, levelT = 0, swapT = 0;
+let shake = 0, T = 0, floats = [], spawnT = 0, starT = 0, level = 1, sel = 0, goal = null, levelT = 0, swapT = 0, levelStartScore = 0, chug = 0;
+let maxLevel = PX.load('gb_maxlvl', 1);
 const parts = PX.particles();
 
 function cellFree(c) { return c.terrain === 'grass' && !c.track && !c.station && !c.house && !c.coin && !c.goal; }
@@ -433,11 +435,14 @@ function buildLevel() {
   for (let i = 0; i < 2; i++) spawnPassenger();
   train = { path: [{ x: 0, y: 5, in: Wd, out: E }, { x: 1, y: 5, in: Wd, out: E }, { x: 2, y: 5, in: Wd, out: E }], s: 2.0, wagons: [], speed: 0.3 };
   ensureFit(Math.floor(prand() * 4));
+  levelStartScore = score;
   levelT = 0; elapsed = 0; countdown = 3; spawnT = 0; starT = 4; floats = []; parts.clear();
   state = 'ready';
 }
+function retryLevel() { score = levelStartScore; buildLevel(); }
 function levelDone() {
-  state = 'won'; crashInfo = { t: 0 };
+  state = 'won'; crashInfo = { t: 0 }; PX.buzz([30, 40, 30, 40, 80]);
+  if (level + 1 > maxLevel) { maxLevel = level + 1; PX.save('gb_maxlvl', maxLevel); }
   const bonus = 50 + level * 25 + train.wagons.length * 5; score += bonus; crashInfo.bonus = bonus;
   const [x, y] = [goal.x * TS + 8, OY + goal.y * TS + 8];
   parts.add(x, y, ['#ffd23f', '#fff', '#ff5a5a', '#4aa8ff', '#7dff7d'], 60, 90, 1.4, 20);
@@ -466,7 +471,7 @@ function occupied() { // Pfad-Indizes, die der Zug gerade belegt
 }
 
 function crash(msg) {
-  state = 'crashing'; crashInfo = { msg, t: 0 }; shake = 0.6;
+  state = 'crashing'; crashInfo = { msg, t: 0 }; shake = 0.6; PX.buzz([120, 60, 200]);
   const [x, y] = posAt(train.s);
   parts.add(x, y, ['#ff5a5a', '#ffd23f', '#fff', '#3a3a4a', '#ff9a3a'], 40, 90, 1.2, 30);
   PX.sfx(120, 0.6, 'sawtooth', -80, 0.08); PX.sfx(60, 0.8, 'square', -20, 0.06, 0.05);
@@ -494,7 +499,7 @@ function addFloat(x, y, txt, col = '#ffe066') { floats.push({ x, y, txt, col, t:
 function onEnter(c, x, y) {
   const px = x * TS + 8, py = OY + y * TS;
   score += 1;
-  PX.sfx(220, 0.03, 'square', 0, 0.015);
+  chug = 1 - chug; PX.sfx(chug ? 150 : 120, 0.05, 'triangle', -40, 0.03);
   if (c.coin) { c.coin = false; score += 5; addFloat(px, py, '+5', '#ffd23f'); PX.sfx(1320, 0.08, 'square', 400, 0.04); parts.add(px, py + 8, '#ffd23f', 8, 30, 0.5); }
   if (c.station) {
     if (train.wagons.length < 6) {
@@ -536,6 +541,13 @@ function chainEnd() {
 // ================== UPDATE ==================
 function hoverCell() { return I.touch ? null : cellAt(I.x, I.y); }
 const SLOT_X = i => W - 76 + i * 18;
+const FF = { x: 116, y: 2, w: 40, h: 16 }; // Tempo-Knopf im Kopfbereich
+const inFF = p => p.x >= FF.x - 3 && p.x < FF.x + FF.w + 3 && p.y >= 0 && p.y < OY;
+function ffHeld() {
+  if (I.keys.Space || I.keys.KeyF) return true;
+  if (I.touch) { for (const p of I.pointers.values()) if (inFF(p)) return true; return false; }
+  return I.down && inFF(I);
+}
 function slotAt(px) { for (let i = 0; i < 4; i++) if (px >= SLOT_X(i) - 2 && px < SLOT_X(i) + 17) return i; return -1; }
 function cellAt(px, py) {
   const x = Math.floor(px / TS), y = Math.floor((py - OY) / TS);
@@ -554,19 +566,20 @@ function update(dt) {
   parts.update(dt);
   floats.forEach(f => { f.t -= dt; f.y -= 12 * dt; }); floats = floats.filter(f => f.t > 0);
   if (state === 'menu') return;
-  if (state === 'over') { if (I.pressed.Space || I.pressed.Enter) newGame(isDaily); return; }
+  if (state === 'over') { if (I.pressed.Space || I.pressed.Enter) retryLevel(); return; }
   if (state === 'won') { crashInfo.t += dt; parts.update(0); if (crashInfo.t > 0.8 && (I.pressed.Space || I.pressed.Enter)) { level++; buildLevel(); } return; }
   if (state === 'crashing') { crashInfo.t += dt; if (crashInfo.t > 1.2) state = 'over'; return; }
 
   // Teil wählen: Antippen oben rechts oder Tasten 1–4
   const slot = I.clicked && I.clickY < OY ? slotAt(I.clickX) : -1;
+  const onFF = I.clicked && inFF({ x: I.clickX, y: I.clickY });
   if (slot >= 0 && slot === sel) { queue[sel] = nextPiece(); ensureFit(sel); swapT = 0.25; PX.sfx(500, 0.06, 'square', 300, 0.03); } // nochmal antippen = tauschen
   else if (slot >= 0) { sel = slot; PX.sfx(700, 0.03, 'square', 0, 0.03); }
   swapT = Math.max(0, swapT - dt);
   for (let i = 0; i < 4; i++) if (I.pressed['Digit' + (i + 1)]) { sel = i; PX.sfx(700, 0.03, 'square', 0, 0.03); }
   // Legen
   const hc = I.clicked ? cellAt(I.clickX, I.clickY) : null;
-  if (I.clicked && hc && slot < 0) {
+  if (I.clicked && hc && slot < 0 && !onFF) {
     const [x, y] = hc;
     if (canPlace(x, y)) {
       grid[y][x].track = queue[sel]; queue[sel] = nextPiece(); ensureFit(sel);
@@ -581,11 +594,13 @@ function update(dt) {
   const cur = train.path[train.path.length - 1], nx = cur.x + DX[cur.out], ny = cur.y + DY[cur.out];
   const bad = nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS || !(grid[ny][nx].track & OPP[cur.out]);
   train.braking = bad && train.s - (train.path.length - 1) > 0.3;
-  train.speed = train.braking ? Math.min(base, 0.3) * 0.35 : base;
+  train.fast = !train.braking && ffHeld();
+  train.speed = train.braking ? Math.min(base, 0.3) * 0.35 : base * (train.fast ? 3.2 : 1);
   advanceTrain(dt);
   if (state !== 'play') return;
   spawnT += dt; if (spawnT > 5.5) { spawnT = 0; let cnt = 0; grid.forEach(r => r.forEach(c => c.station && cnt++)); if (cnt < 4) spawnPassenger(); }
   starT -= dt; if (starT <= 0) { starT = 6 + rand() * 4; const p = randFreeCell(false); if (p) grid[p[1]][p[0]].coin = true; }
+  if (train.fast && Math.random() < 0.5) { const [x, y] = posAt(train.s); parts.add(x, y, ['#ffe066', '#ff9a3a'], 1, 30, 0.3); }
   if (Math.random() < train.speed * dt * 4) { const [x, y, a] = posAt(train.s); parts.add(x - Math.cos(a) * 2, y - Math.sin(a) * 2, ['#ffffffcc', '#ddddddaa'], 1, 8, 0.8, -15); }
 }
 
@@ -644,12 +659,20 @@ function drawHUD() {
   T_(ctx, 'LEVEL ' + level, 4, 11, '#fff');
   T_(ctx, 'GÄSTE ' + delivered, 70, 3, '#fff');
   T_(ctx, 'REKORD ' + best, 70, 11, '#ffffffaa');
-  T_(ctx, 'GLEIS WÄHLEN >', W - 82, 3, '#ffffff88', 1, 'right', null); T_(ctx, '2× TIPPEN = TAUSCH', W - 82, 11, '#ffffff66', 1, 'right', null);
+  const held = train && train.fast;
+  ctx.fillStyle = '#1a1020'; ctx.fillRect(FF.x - 1, FF.y - 1, FF.w + 2, FF.h + 2);
+  ctx.fillStyle = held ? '#ffffff' : '#ff9a3a'; ctx.fillRect(FF.x, FF.y + (held ? 1 : 0), FF.w, FF.h - 1);
+  T_(ctx, '>>TEMPO', FF.x + FF.w / 2, FF.y + 5 + (held ? 1 : 0), '#1a1020', 1, 'center', null);
+  T_(ctx, 'WÄHLEN', W - 82, 3, '#ffffff88', 1, 'right', null); T_(ctx, '2×=TAUSCH', W - 82, 11, '#ffffff66', 1, 'right', null);
+  const ce = (state === 'play' || state === 'ready') ? chainEnd() : null;
   for (let i = 0; i < 4; i++) {
     const x = SLOT_X(i);
     ctx.fillStyle = i === sel ? '#ffd23f' : '#3a2a50'; ctx.fillRect(x - 1, 1, 18, 18);
     ctx.fillStyle = i === sel ? '#6cc24a' : '#4a8a3a'; ctx.fillRect(x, 2, 16, 16);
     ctx.globalAlpha = i === sel ? 1 : 0.75; ctx.drawImage(TRACK[queue[i]], x, 2 - (i === sel && swapT > 0 ? 2 : 0)); ctx.globalAlpha = 1;
+    if (ce && !ce.edge && !ce.goal && !ce.blocked && (queue[i] & ce.inn)) { // passt an die blinkende Stelle
+      ctx.fillStyle = goodFit(queue[i], ce) ? '#7dff7d' : '#ffe066'; ctx.fillRect(x + 6, 17, 4, 2);
+    }
   }
 }
 function drawGrid() {
@@ -680,6 +703,7 @@ function draw() {
     const ce = chainEnd();
     if (ce && !ce.edge && !ce.goal) {
       const px = ce.x * TS, py = OY + ce.y * TS, blink = Math.floor(T * 4) % 2;
+      if (!ce.blocked) { ctx.globalAlpha = 0.35 + 0.15 * blink; ctx.drawImage(TRACK[queue[sel]], px, py); ctx.globalAlpha = 1; if (!(queue[sel] & ce.inn) && blink) { ctx.fillStyle = '#ff3b3b'; ctx.fillRect(px + 7, py + 7, 2, 2); } }
       ctx.strokeStyle = ce.blocked ? '#ff3b3b' : blink ? '#ffe066' : '#ffffff';
       ctx.strokeRect(px + 0.5, py + 0.5, TS - 1, TS - 1);
       if (ce.dist < 2 && blink && !ce.blocked) T_(ctx, 'HIER!', px + 8, py - 7, '#ffe066', 1, 'center');
@@ -694,6 +718,7 @@ function draw() {
   if (state === 'ready') {
     T_(ctx, countdown > 0.0 ? String(Math.ceil(countdown)) : 'LOS!', W / 2, 70, '#ffe066', 4, 'center', '#2a1a2a');
     T_(ctx, 'LEVEL ' + level + ': BRING DEN ZUG ZUM ZIELBAHNHOF!', W / 2, 100, '#fff', 1, 'center');
+    if (level === 1) T_(ctx, 'GRÜNER STRICH = TEIL PASST • >>TEMPO HALTEN = SCHNELLER', W / 2, 110, '#7dff7d', 1, 'center');
   }
   if (state === 'won') {
     ctx.fillStyle = 'rgba(36,26,51,.8)'; ctx.fillRect(40, 34, 240, 112);
@@ -704,16 +729,16 @@ function draw() {
     if (crashInfo.t > 0.8 && PX.button(ctx, 110, 110, 100, 16, 'WEITER →')) { level++; buildLevel(); }
   }
   if (state === 'over') {
-    ctx.fillStyle = 'rgba(36,26,51,.8)'; ctx.fillRect(40, 34, 240, 120);
+    ctx.fillStyle = 'rgba(36,26,51,.85)'; ctx.fillRect(40, 34, 240, 120);
     T_(ctx, 'ENTGLEIST!', W / 2, 42, '#ff5a5a', 3, 'center', '#1a1020');
     T_(ctx, crashInfo.msg + ' • LEVEL ' + level, W / 2, 64, '#fff', 1, 'center');
     T_(ctx, score + ' PUNKTE', W / 2, 76, '#ffe066', 2, 'center');
     T_(ctx, delivered + ' FAHRGÄSTE ANGEKOMMEN', W / 2, 92, '#fff', 1, 'center');
     if (crashInfo.newBest) T_(ctx, '★ NEUER REKORD! ★', W / 2, 102, Math.floor(T * 6) % 2 ? '#7dff7d' : '#fff', 1, 'center');
-    if (PX.button(ctx, 58, 116, 64, 14, 'NOCHMAL')) newGame(isDaily);
-    if (PX.button(ctx, 128, 116, 64, 14, copied > T ? 'KOPIERT!' : 'TEILEN', '#7ad1ff')) { navigator.clipboard?.writeText(shareText()); copied = T + 1.5; PX.sfx(880, 0.06); }
-    if (PX.button(ctx, 198, 116, 64, 14, 'MENÜ', '#e8dcc0')) state = 'menu';
-    T_(ctx, 'LEERTASTE = NOCHMAL', W / 2, 140, '#ffffff77', 1, 'center', null);
+    if (PX.button(ctx, 58, 112, 204, 14, 'LEVEL ' + level + ' NOCHMAL')) retryLevel();
+    if (PX.button(ctx, 58, 130, 64, 14, 'NEUSTART', '#e8dcc0')) newGame(isDaily);
+    if (PX.button(ctx, 128, 130, 64, 14, copied > T ? 'KOPIERT!' : 'TEILEN', '#7ad1ff')) { navigator.clipboard?.writeText(shareText()); copied = T + 1.5; PX.sfx(880, 0.06); }
+    if (PX.button(ctx, 198, 130, 64, 14, 'MENÜ', '#e8dcc0')) state = 'menu';
   }
   ctx.restore();
 }
@@ -734,7 +759,7 @@ function drawMenu() {
   const d = new Date();
   if (PX.button(ctx, 70, 68, 180, 16, 'TAGESSTRECKE ' + d.getDate() + '.' + (d.getMonth() + 1) + '.')) newGame(true);
   if (PX.button(ctx, 70, 89, 180, 16, 'ZUFALLSSTRECKE', '#7ad1ff')) newGame(false);
-  T_(ctx, 'HEUTE BESTE: ' + PX.load('gb_best_' + PX.dailySeed(), 0), W / 2, 108, '#ffe066', 1, 'center');
+  T_(ctx, 'HEUTE BESTE: ' + PX.load('gb_best_' + PX.dailySeed(), 0) + ' • HÖCHSTES LEVEL: ' + maxLevel, W / 2, 108, '#ffe066', 1, 'center');
 }
 
 PX.loop(update, draw);
@@ -884,6 +909,7 @@ function sprite(def, mood, frame) {
 
 // ================== SPIELZUSTAND ==================
 let state = 'title', stage = 0, P, ents = [], foods = [], hazards = [], cam = { x: 0, y: 0, z: 1.5 }, T = 0, runT = 0;
+let mega = null, megaT = 0, continued = false;
 let lives = 3, jump = null, banner = null, floats = [], shake = 0, flash = 0, deadT = 0;
 const parts = PX.particles();
 let bestTime = PX.load('ss_best', null), bestStage = PX.load('ss_stage', 0);
@@ -916,10 +942,16 @@ function setupStage(keepR) {
 }
 function newRun() {
   stage = 0; lives = MAX_LIVES; runT = 0; floats = []; parts.clear();
-  P = { x: 0, y: 0, vx: 0, vy: 0, r: START_R, face: 1, stam: 1, inv: 2.5, kills: 0 };
+  P = { x: 0, y: 0, vx: 0, vy: 0, r: START_R, face: 1, stam: 1, inv: 2.5, kills: 0, combo: 0, comboT: 0, squash: 0, power: 0, bestCombo: 0 };
+  continued = false; mega = null; megaT = 8;
   cam.x = 0; cam.y = 0;
   setupStage();
   state = 'play'; banner = { txt: 'STUFE 1: ' + STAGES[0].name, sub: 'DU BIST EINE ' + STAGES[0].you, t: 3 };
+  PX.jingle([392, 523, 659]);
+}
+function continueRun() { // gleiche Stufe nochmal, volle Herzen (zählt nicht für die Bestzeit)
+  lives = MAX_LIVES; continued = true; state = 'play'; P.vx = P.vy = 0; P.power = 0; P.combo = 0;
+  setupStage(); banner = { txt: 'STUFE ' + (stage + 1) + ': ' + STAGES[stage].name, sub: 'NEUER VERSUCH!', t: 2.5 };
   PX.jingle([392, 523, 659]);
 }
 const zoomFor = r => PX.clamp(1.7 * Math.sqrt(START_R / r), 0.55, 1.7);
@@ -934,7 +966,7 @@ function think(e) {
   for (const o of [P, ...ents]) {
     if (o === e || (o === P && state !== 'play')) continue;
     const d = Math.hypot(o.x - e.x, o.y - e.y); if (d > sense) continue;
-    if (o.r > e.r * 1.15 && d < td) { td = d; threat = o; }
+    if ((o.r > e.r * 1.15 || (o === P && P.power > 0 && e.r < P.r * 1.6)) && d < td) { td = d; threat = o; }
     else if (e.r > o.r * 1.15 && !(o === P && P.inv > 0) && d < pd) { pd = d; prey = o; }
   }
   e.target = null; e.boost = false;
@@ -980,7 +1012,8 @@ function update(dt) {
   floats.forEach(f => { f.t -= dt; f.y -= 14 * dt / cam.z; }); floats = floats.filter(f => f.t > 0);
   if (banner) { banner.t -= dt; if (banner.t <= 0) banner = null; }
   if (state === 'title') { if (I.clicked || I.pressed.Space || I.pressed.Enter) newRun(); return; }
-  if (state === 'over' || state === 'win') { deadT += dt; if (deadT > 1 && (I.clicked || I.pressed.Space || I.pressed.Enter)) newRun(); return; }
+  if (state === 'win') { deadT += dt; if (deadT > 1 && (I.clicked || I.pressed.Space || I.pressed.Enter)) newRun(); return; }
+  if (state === 'over') { deadT += dt; if (deadT > 1 && (I.pressed.Space || I.pressed.Enter)) continueRun(); return; }
   if (state === 'respawn') { deadT += dt; if (deadT > 1.3) { state = 'play'; P.x += 400; P.y += 200; P.vx = P.vy = 0; setupStage(P.keepR); } return; }
 
   if (state === 'jump') return updateJump(dt);
@@ -1000,8 +1033,22 @@ function update(dt) {
   if (kx || ky) { tx = P.x + kx * 300; ty = P.y + ky * 300; }
   const boosting = (I.touch ? btn : (I.down || I.keys.Space)) && P.stam > 0.03;
   P.stam = boosting ? Math.max(0, P.stam - 0.45 * dt) : Math.min(1, P.stam + 0.25 * dt);
-  steer(P, tx, ty, speedFor(P.r) * (boosting ? 1.8 : 1), dt);
+  steer(P, tx, ty, speedFor(P.r) * (boosting ? 1.8 : 1) * (P.power > 0 ? 1.25 : 1), dt);
   P.inv = Math.max(0, P.inv - dt);
+  P.squash = Math.max(0, P.squash - dt * 2.5);
+  P.comboT -= dt; if (P.comboT <= 0) P.combo = 0;
+  if (P.power > 0) { P.power -= dt; if (Math.random() < 0.7) parts.add(P.x + (Math.random() - .5) * P.r * 2, P.y + (Math.random() - .5) * P.r * 2, ['#ffe066', '#ff7ac6', '#7ad1ff', '#7dff7d'], 1, 12, 0.5); if (P.power <= 0) addFloat(P.x, P.y - P.r, 'NORMAL', '#ffffffaa'); }
+  // Megahappen: goldener Bonus, der dich kurz unbesiegbar macht
+  megaT -= dt;
+  if (!mega && megaT <= 0) { const vr = viewR(); const [mx, my] = ringPos(vr * 0.5, vr * 0.9); mega = { x: mx, y: my, t: 0 }; }
+  if (mega) {
+    mega.t += dt;
+    if (Math.hypot(mega.x - P.x, mega.y - P.y) < P.r + 4) {
+      P.power = 6; mega = null; megaT = 18 + Math.random() * 10;
+      banner = { txt: 'MEGAHUNGER!', sub: '6 SEKUNDEN ALLES FRESSEN!', t: 2 };
+      PX.jingle([523, 784, 1047, 1568], 0.06, 'square', 0.05); PX.buzz(60); shake = 0.2;
+    } else if (mega.t > 14 || Math.hypot(mega.x - P.x, mega.y - P.y) > viewR() * 2.5) { mega = null; megaT = 6; }
+  }
   if (boosting && Math.random() < 0.6) parts.add(P.x - P.vx * 0.05, P.y - P.vy * 0.05, STAGES[stage].player.b, 1, 10, 0.4);
 
   // Gegner
@@ -1015,7 +1062,7 @@ function update(dt) {
     h.x += h.vx * dt; h.y += h.vy * dt;
     const d = Math.hypot(P.x - h.x, P.y - h.y);
     if (h.def.shape === 'hole' && d < h.r * 6) { const f = 1200 * h.r / (d * d + 100); P.vx += (h.x - P.x) / d * f * dt; P.vy += (h.y - P.y) / d * f * dt; }
-    if (d < h.r * 0.8 + P.r * 0.6 && P.inv <= 0) { hurt(h); }
+    if (d < h.r * 0.8 + P.r * 0.6 && P.inv <= 0 && P.power <= 0) { PX.buzz(70); hurt(h); }
   }
   // Futter
   for (const f of foods) {
@@ -1023,7 +1070,7 @@ function update(dt) {
     for (const e of [P, ...ents]) {
       if (Math.abs(f.x - e.x) < e.r + 2 && Math.abs(f.y - e.y) < e.r + 2 && Math.hypot(f.x - e.x, f.y - e.y) < e.r + f.r) {
         f.dead = true; grow(e, e === P ? 5 + f.r : 2 + f.r);
-        if (e === P) { PX.sfx(1000 + Math.random() * 400, 0.04, 'square', 300, 0.02); parts.add(f.x, f.y, f.c, 2, 15, 0.3); }
+        if (e === P) { P.squash = Math.max(P.squash, 0.12); PX.sfx(1000 + Math.random() * 400, 0.04, 'square', 300, 0.02); parts.add(f.x, f.y, f.c, 2, 15, 0.3); }
         break;
       }
     }
@@ -1032,15 +1079,23 @@ function update(dt) {
   // Fressen
   const all = [P, ...ents];
   for (const a of all) for (const b of all) {
-    if (a === b || a.dead || b.dead || a.r <= b.r * 1.15) continue;
-    if (b === P && P.inv > 0) continue;
+    if (a === b || a.dead || b.dead) continue;
+    const megaEat = a === P && P.power > 0 && b.r < P.r * 1.6;
+    if (a.r <= b.r * 1.15 && !megaEat) continue;
+    if (b === P && (P.inv > 0 || P.power > 0)) continue;
     if (Math.hypot(a.x - b.x, a.y - b.y) < a.r * 0.85 + b.r * 0.25) {
-      if (b === P) { die(a); return; }
-      b.dead = true; grow(a, b.r * b.r * (a === P ? 0.8 : 0.5));
+      if (b === P) { PX.buzz([80, 40, 120]); die(a); return; }
+      if (a === P) {
+        P.combo = P.comboT > 0 ? P.combo + 1 : 1; P.comboT = 2.2; P.bestCombo = Math.max(P.bestCombo, P.combo);
+        grow(P, b.r * b.r * 0.8 * (1 + 0.2 * Math.min(P.combo - 1, 5)));
+        P.squash = 0.35; PX.buzz(15);
+        if (P.combo >= 2) addFloat(P.x, P.y - P.r - 8, 'COMBO ×' + P.combo + '!', ['#ffe066', '#ff9a3a', '#ff5a7a', '#c07aff'][Math.min(3, P.combo - 2)]);
+      } else grow(a, b.r * b.r * 0.5);
+      b.dead = true;
       if (a === P) {
         P.kills++; shake = 0.1;
         parts.add(b.x, b.y, [b.def.a, b.def.b || '#fff'], 12, 50, 0.6);
-        PX.sfx(480, 0.08, 'square', -200, 0.05); PX.sfx(1100, 0.06, 'triangle', 500, 0.04, 0.05);
+        PX.sfx(480 + P.combo * 60, 0.08, 'square', -200, 0.05); PX.sfx(1100 + P.combo * 120, 0.06, 'triangle', 500, 0.04, 0.05);
         addFloat(b.x, b.y - b.r, ['MAMPF!', 'HAPS!', 'NOM!', 'LECKER!'][Math.floor(Math.random() * 4)]);
       }
     }
@@ -1071,7 +1126,7 @@ function updateJump(dt) {
   if (jump.t < 1.2) cam.z = jump.z0 * (1 + jump.t * jump.t * 5);
   else if (!jump.switched) {
     jump.switched = true; flash = 1;
-    if (stage === STAGES.length - 1) { state = 'win'; deadT = 0; const t = Math.round(runT); if (!bestTime || t < bestTime) { bestTime = t; PX.save('ss_best', t); } bestStage = 8; PX.save('ss_stage', 8); PX.jingle([523, 659, 784, 1047, 784, 1047, 1319, 1568], 0.12); return; }
+    if (stage === STAGES.length - 1) { state = 'win'; deadT = 0; const t = Math.round(runT); if (!continued && (!bestTime || t < bestTime)) { bestTime = t; PX.save('ss_best', t); } bestStage = 8; PX.save('ss_stage', 8); PX.jingle([523, 659, 784, 1047, 784, 1047, 1319, 1568], 0.12); return; }
     stage++; if (stage + 1 > bestStage) { bestStage = stage + 1; PX.save('ss_stage', bestStage); }
     parts.clear(); setupStage(); cam.z = 4;
     banner = { txt: 'STUFE ' + (stage + 1) + ': ' + STAGES[stage].name, sub: 'DU BIST JETZT EIN' + (['ZELLE', 'KAULQUAPPE'].includes(STAGES[stage].you) ? 'E ' : ' ') + STAGES[stage].you, t: 3.2 };
@@ -1115,6 +1170,16 @@ function drawEnt(e, def, mood) {
   ctx.drawImage(img, Math.round(sx - w / 2), Math.round(sy - h / 2), Math.round(w), Math.round(h));
   return [sx, sy, w, h];
 }
+function drawPlayer() {
+  const s = sprite(STAGES[stage].player, 'happy', Math.floor(T * 5) % 2);
+  const img = P.face < 0 ? s.l : s.r;
+  const pulse = P.power > 0 ? 1 + Math.sin(T * 20) * 0.06 : 1;
+  const u = P.r / 7.5 * cam.z * pulse, sq = P.squash;
+  const w = img.width * u * (1 + sq * 0.5), h = img.height * u * (1 - sq * 0.3);
+  const [sx, sy] = toS(P.x, P.y);
+  if (P.power > 0) { ctx.globalAlpha = 0.35; PX.makeCircle(ctx, Math.round(sx), Math.round(sy), Math.round(P.r * cam.z * 1.25), ['#ffe066', '#ff7ac6', '#7ad1ff', '#7dff7d'][Math.floor(T * 10) % 4]); ctx.globalAlpha = 1; }
+  ctx.drawImage(img, Math.round(sx - w / 2), Math.round(sy - h / 2), Math.round(w), Math.round(h));
+}
 function drawWorld() {
   drawBG();
   for (const f of foods) {
@@ -1122,14 +1187,24 @@ function drawWorld() {
     if (sx < -2 || sx > W + 2 || sy < -2 || sy > H + 2) continue;
     const s = Math.max(1, Math.round(f.r * cam.z)); ctx.fillStyle = f.c; ctx.fillRect(Math.round(sx), Math.round(sy), s, s);
   }
+  if (mega) {
+    const [sx, sy] = toS(mega.x, mega.y + Math.sin(T * 4) * 2), r = Math.max(3, Math.round(4 * Math.max(cam.z, 0.7)));
+    const blink = mega.t > 11 && Math.floor(T * 8) % 2;
+    if (!blink) {
+      PX.makeCircle(ctx, Math.round(sx), Math.round(sy), r + 1, '#1a1020');
+      PX.makeCircle(ctx, Math.round(sx), Math.round(sy), r, ['#ffe066', '#ffd23f'][Math.floor(T * 6) % 2]);
+      ctx.fillStyle = '#fff'; ctx.fillRect(Math.round(sx - r / 2), Math.round(sy - r / 2), 1, 1);
+      if (Math.random() < 0.3) parts.add(mega.x + (Math.random() - .5) * 8, mega.y + (Math.random() - .5) * 8, '#fff6a0', 1, 5, 0.5);
+    }
+  }
   for (const h of hazards) {
     const r = drawEnt(h, h.def, 'angry');
     if (r && Math.floor(T * 4) % 2) T_(ctx, h.def.name, r[0], r[1] - r[3] / 2 - 6, '#ff6b6b', 1, 'center');
   }
   const showP = state !== 'over' && state !== 'respawn' && state !== 'win' && !(P.inv > 0 && Math.floor(T * 12) % 2);
   [...ents, ...(showP ? [P] : [])].sort((a, b) => a.r - b.r).forEach(e => {
-    if (e === P) { drawEnt(P, STAGES[stage].player, 'happy'); return; }
-    const mood = e.r > P.r * 1.15 ? 'angry' : P.r > e.r * 1.15 ? 'scared' : 'none';
+    if (e === P) { drawPlayer(); return; }
+    const mood = (P.power > 0 && e.r < P.r * 1.6) || P.r > e.r * 1.15 ? 'scared' : e.r > P.r * 1.15 ? 'angry' : 'none';
     const r = drawEnt(e, e.def, mood);
     if (r && e.target === P && Math.floor(T * 8) % 2) T_(ctx, '!', r[0], r[1] - r[3] / 2 - 6, '#ff3b3b', 1, 'center');
   });
@@ -1147,6 +1222,27 @@ function drawHUD() {
   ctx.fillStyle = '#ffffff55'; ctx.fillRect(9, 16, Math.round(118 * prog), 1);
   for (let i = 0; i < MAX_LIVES; i++) T_(ctx, '♥', W - 10 - i * 6, 7, i < lives ? '#ff5a7a' : '#4a3a4a', 1, 'left', null);
   T_(ctx, fmtTime(runT), W - 10 - MAX_LIVES * 6, 7, '#fff', 1, 'right');
+  // Pfeile am Bildschirmrand: grün = Beute, rot = Jäger, gold = Megahappen
+  const edgeArrow = (x, y, col) => {
+    const [sx, sy] = toS(x, y);
+    if (sx > 4 && sx < W - 4 && sy > 26 && sy < H - 22) return;
+    const a = Math.atan2(sy - H / 2, sx - W / 2), m = 10;
+    const ex = PX.clamp(W / 2 + Math.cos(a) * 400, m, W - m), ey = PX.clamp(H / 2 + Math.sin(a) * 400, 28, H - 24);
+    for (let k = 0; k < 4; k++) for (let j = -k; j <= k; j++) {
+      const px = ex - Math.cos(a) * (3 - k) * 1 + Math.cos(a + Math.PI / 2) * j * 0.9, py = ey - Math.sin(a) * (3 - k) + Math.sin(a + Math.PI / 2) * j * 0.9;
+      ctx.fillStyle = col; ctx.fillRect(Math.round(px), Math.round(py), 1, 1);
+    }
+  };
+  const prey = ents.filter(e => P.r > e.r * 1.15).map(e => [e, Math.hypot(e.x - P.x, e.y - P.y)]).sort((a, b) => a[1] - b[1]).slice(0, 3);
+  for (const [e] of prey) edgeArrow(e.x, e.y, '#7dff7d');
+  let hunted = false;
+  for (const e of ents) if (e.target === P) { hunted = true; if (Math.floor(T * 6) % 2) edgeArrow(e.x, e.y, '#ff3b3b'); }
+  if (mega) edgeArrow(mega.x, mega.y, Math.floor(T * 8) % 2 ? '#ffe066' : '#fff');
+  if (hunted && P.power <= 0) { ctx.fillStyle = `rgba(255,40,60,${0.25 + Math.sin(T * 10) * 0.15})`; ctx.fillRect(0, 0, W, 1); ctx.fillRect(0, H - 1, W, 1); ctx.fillRect(0, 0, 1, H); ctx.fillRect(W - 1, 0, 1, H); }
+  if (P.power > 0) {
+    ctx.fillStyle = '#1a1020'; ctx.fillRect(W / 2 - 31, 27, 62, 4);
+    ctx.fillStyle = ['#ffe066', '#ff7ac6', '#7ad1ff', '#7dff7d'][Math.floor(T * 10) % 4]; ctx.fillRect(W / 2 - 30, 28, Math.round(60 * P.power / 6), 2);
+  }
   // Größenleiter unten
   const n = STAGES.length, sz = 14, x0 = W / 2 - (n * (sz + 3)) / 2;
   for (let i = 0; i < n; i++) {
@@ -1204,7 +1300,11 @@ function draw() {
     T_(ctx, 'DU KAMST BIS STUFE ' + (stage + 1) + ': ' + STAGES[stage].name, W / 2, 66, '#fff', 1, 'center');
     T_(ctx, 'ZEIT ' + fmtTime(runT) + ' • ' + P.kills + ' GEFRESSEN', W / 2, 78, '#ffe066', 1, 'center');
     T_(ctx, 'BESTE STUFE: ' + Math.min(7, bestStage), W / 2, 90, '#ffffffaa', 1, 'center');
-    if (deadT > 1) T_(ctx, 'KLICK = NEUER VERSUCH', W / 2, 120, Math.floor(T * 3) % 2 ? '#fff' : '#ffe066', 1, 'center');
+    T_(ctx, 'BESTE COMBO ×' + P.bestCombo, W / 2, 100, '#ff9a3a', 1, 'center');
+    if (deadT > 1) {
+      if (PX.button(ctx, 70, 116, 180, 16, 'STUFE ' + (stage + 1) + ' NOCHMAL VERSUCHEN')) continueRun();
+      if (PX.button(ctx, 70, 138, 180, 14, 'GANZ VON VORN (SPEEDRUN)', '#7ad1ff')) newRun();
+    }
   }
   if (state === 'win') {
     ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(0, 0, W, H);
@@ -1212,7 +1312,8 @@ function draw() {
     ctx.drawImage(s, W / 2 - 22, 18, 44, 44);
     T_(ctx, 'DU BIST DAS UNIVERSUM!', W / 2, 70, '#ffe066', 2, 'center', '#1a1020');
     T_(ctx, 'VON DER ZELLE ZUM SCHWARZEN LOCH IN ' + fmtTime(runT), W / 2, 90, '#fff', 1, 'center');
-    T_(ctx, 'BESTZEIT ' + fmtTime(bestTime), W / 2, 102, '#7dff7d', 1, 'center');
+    T_(ctx, continued ? 'MIT NEUSTARTS – FÜR BESTZEIT OHNE GAME OVER SCHAFFEN!' : 'BESTZEIT ' + fmtTime(bestTime), W / 2, 102, '#7dff7d', 1, 'center');
+    T_(ctx, P.kills + ' GEFRESSEN • BESTE COMBO ×' + P.bestCombo, W / 2, 114, '#ffe066', 1, 'center');
     if (deadT > 1) T_(ctx, 'KLICK = SPEEDRUN NOCHMAL', W / 2, 130, Math.floor(T * 3) % 2 ? '#fff' : '#ffe066', 1, 'center');
   }
   ctx.restore();
