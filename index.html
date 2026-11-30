@@ -124,13 +124,33 @@ body{background:var(--bg);color:var(--ink);font-family:"Press Start 2P",ui-monos
   function endFrame() { input.clicked = false; input.rclicked = false; input.pressed = {}; input.wheel = 0; }
 
   // ---------- Leinwand ----------
+  // Sichere Ränder (iPhone-Notch, abgerundete Ecken) in CSS-Pixeln
+  let probe = null;
+  function safeInsets() {
+    if (!probe) {
+      probe = document.createElement('div');
+      probe.style.cssText = 'position:fixed;left:0;top:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)';
+      document.documentElement.appendChild(probe);
+    }
+    const cs = getComputedStyle(probe);
+    return { l: parseFloat(cs.paddingLeft) || 0, r: parseFloat(cs.paddingRight) || 0, t: parseFloat(cs.paddingTop) || 0, b: parseFloat(cs.paddingBottom) || 0 };
+  }
+  function area() {
+    const s = safeInsets();
+    return { w: Math.max(1, innerWidth - s.l - s.r), h: Math.max(1, innerHeight - s.t - s.b), s };
+  }
+  // Breite passend zum (Quer-)Seitenverhältnis des Bildschirms, damit kein schwarzer Rand bleibt
+  function flexW(H, min, max, step = 1) {
+    const a = area(), aspect = Math.max(a.w, a.h) / Math.min(a.w, a.h);
+    return Math.max(min, Math.min(max, Math.round(H * aspect / step) * step));
+  }
   function setup(W, H, bg = '#1b1230') {
     const st = document.createElement('style');
     st.textContent = `html,body{margin:0;height:100%;background:${bg};overflow:hidden;touch-action:none;
         -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
       body{display:flex;align-items:center;justify-content:center}
       canvas{image-rendering:pixelated;image-rendering:crisp-edges;display:block;touch-action:none;cursor:crosshair}
-      #back{position:fixed;left:10px;top:8px;font:bold 12px monospace;color:#ffffff88;text-decoration:none;z-index:2}
+      #back{position:fixed;left:calc(2px + env(safe-area-inset-left,0px));top:calc(2px + env(safe-area-inset-top,0px));width:22px;height:22px;display:flex;align-items:center;justify-content:center;font:bold 14px monospace;color:#ffffffaa;background:#00000044;border-radius:4px;text-decoration:none;z-index:2}
       #back:hover{color:#fff}
       #turn{display:none;position:fixed;inset:0;z-index:5;background:${bg};color:#ffe066;font:bold 18px monospace;
         align-items:center;justify-content:center;text-align:center;line-height:1.6}
@@ -139,7 +159,7 @@ body{background:var(--bg);color:var(--ink);font-family:"Press Start 2P",ui-monos
     let vp = document.querySelector('meta[name=viewport]');
     if (!vp) { vp = document.createElement('meta'); vp.name = 'viewport'; document.head.appendChild(vp); }
     vp.content = 'width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover';
-    for (const [n, c] of [['apple-mobile-web-app-capable', 'yes'], ['mobile-web-app-capable', 'yes'], ['apple-mobile-web-app-status-bar-style', 'black']]) {
+    for (const [n, c] of [['apple-mobile-web-app-capable', 'yes'], ['mobile-web-app-capable', 'yes'], ['apple-mobile-web-app-status-bar-style', 'black-translucent']]) {
       const m = document.createElement('meta'); m.name = n; m.content = c; document.head.appendChild(m);
     }
     const turn = document.createElement('div'); turn.id = 'turn'; turn.innerHTML = '📱 ↻<br>BITTE HANDY<br>QUER HALTEN'; document.body.appendChild(turn);
@@ -147,7 +167,16 @@ body{background:var(--bg);color:var(--ink);font-family:"Press Start 2P",ui-monos
     document.body.appendChild(cv);
     const ctx = cv.getContext('2d'); ctx.imageSmoothingEnabled = false;
     const coarse = matchMedia('(pointer:coarse)').matches;
-    const fit = () => { let s = Math.min(innerWidth / W, innerHeight / H); if (s >= 1 && !coarse) s = Math.floor(s); cv.style.width = W * s + 'px'; cv.style.height = H * s + 'px'; };
+    const fit = () => {
+      const a = area();
+      let s = Math.min(a.w / W, a.h / H); if (s >= 1 && !coarse) s = Math.floor(s);
+      let cw = W * s, ch = H * s;
+      // Handy: den letzten schmalen Rand durch minimales Strecken schließen (max. 5 %)
+      if (coarse && Math.abs((a.w / a.h) / (W / H) - 1) < 0.05) { cw = a.w; ch = a.h; }
+      cv.style.width = cw + 'px'; cv.style.height = ch + 'px';
+      cv.style.transform = `translate(${(a.s.l - a.s.r) / 2}px,${(a.s.t - a.s.b) / 2}px)`;
+    };
+    addEventListener('orientationchange', () => setTimeout(fit, 300));
     addEventListener('resize', fit); fit();
     bindInput(cv, W, H);
     return { cv, ctx, W, H };
@@ -275,15 +304,16 @@ body{background:var(--bg);color:var(--ink);font-family:"Press Start 2P",ui-monos
 
   function makeCircle(ctx, cx, cy, r, col) { ctx.fillStyle = col; for (let y = -r; y <= r; y++) { const w = Math.floor(Math.sqrt(r * r - y * y)); ctx.fillRect(Math.round(cx - w), Math.round(cy + y), w * 2 + 1, 1); } }
   function buzz(ms) { try { if (!muted && navigator.vibrate) navigator.vibrate(ms); } catch (_) { } }
-  window.PX = { buzz, makeCircle, setup, loop, input, text, textW, sfx, jingle, makeSprite, outline, flip, rot90, ell, particles, button, rng, dailySeed, clamp, lerp, turnTo, load, save, toggleMute() { muted = !muted; return muted; } };
+  window.PX = { flexW, buzz, makeCircle, setup, loop, input, text, textW, sfx, jingle, makeSprite, outline, flip, rot90, ell, particles, button, rng, dailySeed, clamp, lerp, turnTo, load, save, toggleMute() { muted = !muted; return muted; } };
 })();
 
 const GAMES = {
   gleisbruch: function () {
-const { ctx, W, H } = PX.setup(320, 180, '#241a33');
+const { ctx, W, H } = PX.setup(PX.flexW(180, 320, 432, 16), 180, '#241a33');
+const CX = (W - 320) / 2; // Mitte bei breiten Handys
 const I = PX.input, T_ = PX.text;
 
-const COLS = 20, ROWS = 10, TS = 16, OY = 20;
+const COLS = W / 16, ROWS = 10, TS = 16, OY = 20;
 const N = 1, E = 2, S = 4, Wd = 8;
 const DX = { 1: 0, 2: 1, 4: 0, 8: -1 }, DY = { 1: -1, 2: 0, 4: 1, 8: 0 }, OPP = { 1: 4, 2: 8, 4: 1, 8: 2 };
 const PIECES = [[10, 20], [5, 20], [3, 15], [6, 15], [12, 15], [9, 15]]; // nur Geraden und Kurven
@@ -422,7 +452,7 @@ function buildLevel() {
     for (let p = 0; p < 1; p++) { const x0 = 6 + Math.floor(rand() * 12), y0 = Math.floor(rand() * 8); for (let y = y0; y < y0 + 2; y++) for (let x = x0; x < x0 + 2 + Math.floor(rand() * 2); x++) if (x < COLS && !blocked(x, y)) grid[y][x].terrain = 'water'; }
     put('tree', 6 + level * 2); put('rock', 2 + level);
     // Zielbahnhof: je höher das Level, desto weiter weg
-    const minX = Math.min(17, 9 + level * 2);
+    const minX = Math.min(COLS - 3, 9 + level * 2);
     const gx = minX + Math.floor(rand() * (COLS - minX)), gy = Math.floor(rand() * ROWS);
     grid[gy][gx].terrain = 'grass';
     for (const d of [1, 2, 4, 8]) { const nx = gx + DX[d], ny = gy + DY[d]; if (nx >= 0 && ny >= 0 && nx < COLS && ny < ROWS) grid[ny][nx].terrain = 'grass'; }
@@ -541,7 +571,7 @@ function chainEnd() {
 // ================== UPDATE ==================
 function hoverCell() { return I.touch ? null : cellAt(I.x, I.y); }
 const SLOT_X = i => W - 76 + i * 18;
-const FF = { x: 116, y: 2, w: 40, h: 16 }; // Tempo-Knopf im Kopfbereich
+const FF = { x: 124, y: 2, w: 40, h: 16 }; // Tempo-Knopf im Kopfbereich
 const inFF = p => p.x >= FF.x - 3 && p.x < FF.x + FF.w + 3 && p.y >= 0 && p.y < OY;
 function ffHeld() {
   if (I.keys.Space || I.keys.KeyF) return true;
@@ -655,10 +685,10 @@ function drawTrain() {
 function drawHUD() {
   ctx.fillStyle = '#241a33'; ctx.fillRect(0, 0, W, OY);
   ctx.fillStyle = '#3a2a50'; ctx.fillRect(0, OY - 1, W, 1);
-  T_(ctx, 'PUNKTE ' + score, 4, 3, '#ffe066');
-  T_(ctx, 'LEVEL ' + level, 4, 11, '#fff');
-  T_(ctx, 'GÄSTE ' + delivered, 70, 3, '#fff');
-  T_(ctx, 'REKORD ' + best, 70, 11, '#ffffffaa');
+  T_(ctx, 'PUNKTE ' + score, 16, 3, '#ffe066');
+  T_(ctx, 'LEVEL ' + level, 16, 11, '#fff');
+  T_(ctx, 'GÄSTE ' + delivered, 78, 3, '#fff');
+  T_(ctx, 'REKORD ' + best, 78, 11, '#ffffffaa');
   const held = train && train.fast;
   ctx.fillStyle = '#1a1020'; ctx.fillRect(FF.x - 1, FF.y - 1, FF.w + 2, FF.h + 2);
   ctx.fillStyle = held ? '#ffffff' : '#ff9a3a'; ctx.fillRect(FF.x, FF.y + (held ? 1 : 0), FF.w, FF.h - 1);
@@ -721,24 +751,24 @@ function draw() {
     if (level === 1) T_(ctx, 'GRÜNER STRICH = TEIL PASST • >>TEMPO HALTEN = SCHNELLER', W / 2, 110, '#7dff7d', 1, 'center');
   }
   if (state === 'won') {
-    ctx.fillStyle = 'rgba(36,26,51,.8)'; ctx.fillRect(40, 34, 240, 112);
+    ctx.fillStyle = 'rgba(36,26,51,.8)'; ctx.fillRect(CX + 40, 34, 240, 112);
     T_(ctx, 'ANGEKOMMEN!', W / 2, 42, '#7dff7d', 3, 'center', '#1a1020');
     T_(ctx, 'LEVEL ' + level + ' GESCHAFFT', W / 2, 64, '#fff', 1, 'center');
     T_(ctx, '+' + crashInfo.bonus + ' BONUS', W / 2, 76, '#ffe066', 2, 'center');
     T_(ctx, 'GESAMT ' + score + ' PUNKTE', W / 2, 94, '#fff', 1, 'center');
-    if (crashInfo.t > 0.8 && PX.button(ctx, 110, 110, 100, 16, 'WEITER →')) { level++; buildLevel(); }
+    if (crashInfo.t > 0.8 && PX.button(ctx, CX + 110, 110, 100, 16, 'WEITER →')) { level++; buildLevel(); }
   }
   if (state === 'over') {
-    ctx.fillStyle = 'rgba(36,26,51,.85)'; ctx.fillRect(40, 34, 240, 120);
+    ctx.fillStyle = 'rgba(36,26,51,.85)'; ctx.fillRect(CX + 40, 34, 240, 120);
     T_(ctx, 'ENTGLEIST!', W / 2, 42, '#ff5a5a', 3, 'center', '#1a1020');
     T_(ctx, crashInfo.msg + ' • LEVEL ' + level, W / 2, 64, '#fff', 1, 'center');
     T_(ctx, score + ' PUNKTE', W / 2, 76, '#ffe066', 2, 'center');
     T_(ctx, delivered + ' FAHRGÄSTE ANGEKOMMEN', W / 2, 92, '#fff', 1, 'center');
     if (crashInfo.newBest) T_(ctx, '★ NEUER REKORD! ★', W / 2, 102, Math.floor(T * 6) % 2 ? '#7dff7d' : '#fff', 1, 'center');
-    if (PX.button(ctx, 58, 112, 204, 14, 'LEVEL ' + level + ' NOCHMAL')) retryLevel();
-    if (PX.button(ctx, 58, 130, 64, 14, 'NEUSTART', '#e8dcc0')) newGame(isDaily);
-    if (PX.button(ctx, 128, 130, 64, 14, copied > T ? 'KOPIERT!' : 'TEILEN', '#7ad1ff')) { navigator.clipboard?.writeText(shareText()); copied = T + 1.5; PX.sfx(880, 0.06); }
-    if (PX.button(ctx, 198, 130, 64, 14, 'MENÜ', '#e8dcc0')) state = 'menu';
+    if (PX.button(ctx, CX + 58, 112, 204, 14, 'LEVEL ' + level + ' NOCHMAL')) retryLevel();
+    if (PX.button(ctx, CX + 58, 130, 64, 14, 'NEUSTART', '#e8dcc0')) newGame(isDaily);
+    if (PX.button(ctx, CX + 128, 130, 64, 14, copied > T ? 'KOPIERT!' : 'TEILEN', '#7ad1ff')) { navigator.clipboard?.writeText(shareText()); copied = T + 1.5; PX.sfx(880, 0.06); }
+    if (PX.button(ctx, CX + 198, 130, 64, 14, 'MENÜ', '#e8dcc0')) state = 'menu';
   }
   ctx.restore();
 }
@@ -757,8 +787,8 @@ function drawMenu() {
   T_(ctx, 'WÄHL EINS VON 4 GLEISEN UND BAU ZUM ZIELBAHNHOF', W / 2, 49, '#ffffffbb', 1, 'center');
   T_(ctx, 'BONUS: FAHRGÄSTE ZUM HAUS IHRER FARBE BRINGEN', W / 2, 57, '#ffffff88', 1, 'center', null);
   const d = new Date();
-  if (PX.button(ctx, 70, 68, 180, 16, 'TAGESSTRECKE ' + d.getDate() + '.' + (d.getMonth() + 1) + '.')) newGame(true);
-  if (PX.button(ctx, 70, 89, 180, 16, 'ZUFALLSSTRECKE', '#7ad1ff')) newGame(false);
+  if (PX.button(ctx, CX + 70, 68, 180, 16, 'TAGESSTRECKE ' + d.getDate() + '.' + (d.getMonth() + 1) + '.')) newGame(true);
+  if (PX.button(ctx, CX + 70, 89, 180, 16, 'ZUFALLSSTRECKE', '#7ad1ff')) newGame(false);
   T_(ctx, 'HEUTE BESTE: ' + PX.load('gb_best_' + PX.dailySeed(), 0) + ' • HÖCHSTES LEVEL: ' + maxLevel, W / 2, 108, '#ffe066', 1, 'center');
 }
 
@@ -766,7 +796,8 @@ PX.loop(update, draw);
 
   },
   skalensprung: function () {
-const { ctx, W, H } = PX.setup(320, 180, '#0b0a1c');
+const { ctx, W, H } = PX.setup(PX.flexW(180, 320, 432), 180, '#0b0a1c');
+const CX = (W - 320) / 2; // Mitte bei breiten Handys
 const I = PX.input, T_ = PX.text;
 
 // ================== STUFEN ==================
@@ -986,8 +1017,32 @@ function steer(e, tx, ty, maxSp, dt) {
 // Kleine sind flinker als Große: Tempo relativ zur Spielergröße
 const speedFor = r => 60 * Math.sqrt(P.r / START_R) * PX.clamp(Math.pow(P.r / r, 0.45), 0.45, 1.8);
 
-const BB = { x: 24, y: 144, r: 15 };
-function inBoostBtn(p) { return Math.hypot(p.x - BB.x, p.y - BB.y) < BB.r + 6; }
+// ---- Handy-Steuerung: Turbo links, Joystick rechts ----
+const BB = { x: 32, y: H - 40, r: 17 };
+function inBoostBtn(p) { return Math.hypot(p.x - BB.x, p.y - BB.y) < BB.r + 9; }
+const JOY = { hx: W - 40, hy: H - 42, R: 20 };
+const joy = { id: null, bx: JOY.hx, by: JOY.hy, kx: 0, ky: 0, mag: 0 };
+function updateJoy() {
+  if (joy.id !== null && !I.pointers.has(joy.id)) { joy.id = null; joy.mag = 0; joy.kx = joy.ky = 0; }
+  if (joy.id === null) {
+    for (const [id, p] of I.pointers) {
+      if (inBoostBtn(p)) continue;
+      joy.id = id;
+      // in der Nähe der Ruheposition: dort bleiben, sonst unter dem Finger erscheinen
+      if (Math.hypot(p.x - JOY.hx, p.y - JOY.hy) < JOY.R * 2) { joy.bx = JOY.hx; joy.by = JOY.hy; } else { joy.bx = p.x; joy.by = p.y; }
+      break;
+    }
+  }
+  if (joy.id === null) { joy.bx = JOY.hx; joy.by = JOY.hy; return; }
+  const p = I.pointers.get(joy.id);
+  let dx = p.x - joy.bx, dy = p.y - joy.by; const d = Math.hypot(dx, dy);
+  if (d > JOY.R) { dx *= JOY.R / d; dy *= JOY.R / d; }
+  joy.kx = dx; joy.ky = dy; joy.mag = Math.min(1, d / JOY.R);
+}
+const BOLT = PX.outline(PX.makeSprite(7, 11, p => {
+  const rows = ['...####', '..####.', '..###..', '.###...', '#######', '...###.', '..###..', '..##...', '.##....', '.#.....', '#......'];
+  rows.forEach((r, y) => [...r].forEach((c, x) => { if (c === '#') p(x, y, y < 4 ? '#ffffff' : '#fff6a0'); }));
+}), '#1a1020');
 function hurt(by) {
   P.r = Math.max(START_R, P.r * 0.85); P.inv = 2; shake = 0.3;
   parts.add(P.x, P.y, [STAGES[stage].player.a, '#fff'], 16, 60, 0.6);
@@ -1022,16 +1077,19 @@ function update(dt) {
   // Spieler steuern (Maus, Tastatur oder Finger + Turbo-Knopf)
   let tx, ty, btn = false;
   if (I.touch) {
-    let steerPt = null;
-    for (const p of I.pointers.values()) { if (inBoostBtn(p)) btn = true; else steerPt = p; }
-    if (steerPt) P.touchT = [cam.x + (steerPt.x - W / 2) / cam.z, cam.y + (steerPt.y - H / 2) / cam.z];
-    [tx, ty] = P.touchT || [P.x, P.y];
+    for (const p of I.pointers.values()) if (inBoostBtn(p)) btn = true;
+    updateJoy();
+    if (P.touchT) { [tx, ty] = P.touchT; } // (für Tests)
+    else if (joy.mag > 0.12) { const k = (P.r * 2 + 10) * joy.mag / Math.hypot(joy.kx, joy.ky); tx = P.x + joy.kx * k; ty = P.y + joy.ky * k; }
+    else { tx = P.x; ty = P.y; }
   } else { tx = cam.x + (I.x - W / 2) / cam.z; ty = cam.y + (I.y - H / 2) / cam.z; }
   let kx = 0, ky = 0;
   if (I.keys.KeyA || I.keys.ArrowLeft) kx--; if (I.keys.KeyD || I.keys.ArrowRight) kx++;
   if (I.keys.KeyW || I.keys.ArrowUp) ky--; if (I.keys.KeyS || I.keys.ArrowDown) ky++;
   if (kx || ky) { tx = P.x + kx * 300; ty = P.y + ky * 300; }
   const boosting = (I.touch ? btn : (I.down || I.keys.Space)) && P.stam > 0.03;
+  if (boosting && !P.wasBoost) { PX.sfx(220, 0.15, 'sawtooth', 500, 0.03); PX.buzz(10); }
+  P.wasBoost = boosting;
   P.stam = boosting ? Math.max(0, P.stam - 0.45 * dt) : Math.min(1, P.stam + 0.25 * dt);
   steer(P, tx, ty, speedFor(P.r) * (boosting ? 1.8 : 1) * (P.power > 0 ? 1.25 : 1), dt);
   P.inv = Math.max(0, P.inv - dt);
@@ -1211,15 +1269,50 @@ function drawWorld() {
   parts.draw(ctx, toS);
   floats.forEach(f => { const [sx, sy] = toS(f.x, f.y); T_(ctx, f.txt, sx, sy, f.col, 1, 'center'); });
 }
+function drawTurbo() {
+  let pressed = false; for (const p of I.pointers.values()) if (inBoostBtn(p)) pressed = true;
+  const ready = P.stam > 0.25, full = P.stam >= 0.99, x = BB.x, y = BB.y + (pressed ? 1 : 0), r = BB.r - (pressed ? 1 : 0);
+  // Ladering
+  const segs = 40;
+  for (let i = 0; i < segs; i++) {
+    const a = -Math.PI / 2 + i / segs * Math.PI * 2, on = i / segs < P.stam;
+    ctx.fillStyle = on ? (ready ? '#ffd23f' : '#ff6b6b') : '#1a1020aa';
+    for (const rr of [BB.r + 3, BB.r + 4]) ctx.fillRect(Math.round(BB.x + Math.cos(a) * rr), Math.round(BB.y + Math.sin(a) * rr), 1, 1);
+  }
+  if (full && !pressed) { ctx.globalAlpha = 0.25 + Math.sin(T * 5) * 0.15; PX.makeCircle(ctx, BB.x, BB.y, BB.r + 6, '#ffd23f'); ctx.globalAlpha = 1; }
+  PX.makeCircle(ctx, x, y + 2, r + 1, '#1a1020');            // Schatten
+  PX.makeCircle(ctx, x, y, r + 1, '#1a1020');
+  PX.makeCircle(ctx, x, y, r, pressed ? '#fff6d6' : ready ? '#ff7a2a' : '#6a6a8a');
+  PX.makeCircle(ctx, x, y - 2, r - 4, pressed ? '#ffffff' : ready ? '#ffa94a' : '#8a8aa8');
+  ctx.fillStyle = '#ffffff66'; ctx.fillRect(x - r + 5, y - r + 5, 3, 1); ctx.fillRect(x - r + 4, y - r + 6, 1, 2);
+  ctx.globalAlpha = ready ? 1 : 0.6;
+  ctx.drawImage(BOLT, Math.round(x - BOLT.width / 2), Math.round(y - BOLT.height / 2), BOLT.width, BOLT.height);
+  ctx.globalAlpha = 1;
+  if (pressed && Math.random() < 0.6) parts.add(cam.x + (x - W / 2) / cam.z, cam.y + (y - H / 2) / cam.z, ['#ffd23f', '#ff7a2a', '#fff'], 2, 40 / cam.z, 0.3);
+}
+function drawJoy() {
+  const active = joy.id !== null;
+  ctx.globalAlpha = active ? 0.9 : 0.45;
+  PX.makeCircle(ctx, joy.bx, joy.by, JOY.R + 2, '#1a1020');
+  PX.makeCircle(ctx, joy.bx, joy.by, JOY.R + 1, '#ffffff33');
+  PX.makeCircle(ctx, joy.bx, joy.by, JOY.R - 2, '#1a102088');
+  for (const [ax, ay] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) { ctx.fillStyle = '#ffffff66'; ctx.fillRect(Math.round(joy.bx + ax * (JOY.R - 5)), Math.round(joy.by + ay * (JOY.R - 5)), 2, 2); }
+  const kx = joy.bx + joy.kx, ky = joy.by + joy.ky;
+  PX.makeCircle(ctx, kx, ky + 2, 10, '#1a1020');
+  PX.makeCircle(ctx, kx, ky, 10, '#1a1020');
+  PX.makeCircle(ctx, kx, ky, 9, STAGES[stage].player.a);
+  PX.makeCircle(ctx, kx - 2, ky - 2, 5, STAGES[stage].player.b);
+  ctx.globalAlpha = 1;
+}
 function fmtTime(t) { return Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0'); }
 function drawHUD() {
   const st = STAGES[stage];
-  ctx.fillStyle = 'rgba(10,6,20,.55)'; ctx.fillRect(4, 4, 128, 20);
-  T_(ctx, 'STUFE ' + (stage + 1) + '/7 • ' + st.name, 8, 7, '#ffe066');
+  ctx.fillStyle = 'rgba(10,6,20,.55)'; ctx.fillRect(16, 4, 128, 20);
+  T_(ctx, 'STUFE ' + (stage + 1) + '/7 • ' + st.name, 20, 7, '#ffe066');
   const prog = PX.clamp((P.r - START_R) / (GOAL_R - START_R), 0, 1);
-  ctx.fillStyle = '#1a1020'; ctx.fillRect(8, 15, 120, 5);
-  ctx.fillStyle = '#7dff7d'; ctx.fillRect(9, 16, Math.round(118 * prog), 3);
-  ctx.fillStyle = '#ffffff55'; ctx.fillRect(9, 16, Math.round(118 * prog), 1);
+  ctx.fillStyle = '#1a1020'; ctx.fillRect(20, 15, 120, 5);
+  ctx.fillStyle = '#7dff7d'; ctx.fillRect(21, 16, Math.round(118 * prog), 3);
+  ctx.fillStyle = '#ffffff55'; ctx.fillRect(21, 16, Math.round(118 * prog), 1);
   for (let i = 0; i < MAX_LIVES; i++) T_(ctx, '♥', W - 10 - i * 6, 7, i < lives ? '#ff5a7a' : '#4a3a4a', 1, 'left', null);
   T_(ctx, fmtTime(runT), W - 10 - MAX_LIVES * 6, 7, '#fff', 1, 'right');
   // Pfeile am Bildschirmrand: grün = Beute, rot = Jäger, gold = Megahappen
@@ -1255,18 +1348,12 @@ function drawHUD() {
     ctx.globalAlpha = 1;
     if (i < n - 1) { ctx.fillStyle = '#ffffff55'; ctx.fillRect(x + sz + 1, y + sz / 2, 1, 1); }
   }
-  // Ausdauer
-  ctx.fillStyle = '#1a1020'; ctx.fillRect(8, H - 10, 42, 4);
-  ctx.fillStyle = P.stam > 0.25 ? '#7ad1ff' : '#ff6b6b'; ctx.fillRect(9, H - 9, Math.round(40 * P.stam), 2);
-  // Turbo-Knopf (nur Handy)
-  if (I.touch) {
-    let pressed = false; for (const p of I.pointers.values()) if (inBoostBtn(p)) pressed = true;
-    PX.makeCircle(ctx, BB.x, BB.y, BB.r + 1, '#1a1020');
-    PX.makeCircle(ctx, BB.x, BB.y + (pressed ? 1 : 0), BB.r, pressed ? '#ffffff' : '#7ad1ff');
-    T_(ctx, 'TURBO', BB.x, BB.y - 2 + (pressed ? 1 : 0), '#1a1020', 1, 'center', null);
-  }
+  if (!I.touch) { // Ausdauer am Computer
+    ctx.fillStyle = '#1a1020'; ctx.fillRect(8, H - 10, 42, 4);
+    ctx.fillStyle = P.stam > 0.25 ? '#7ad1ff' : '#ff6b6b'; ctx.fillRect(9, H - 9, Math.round(40 * P.stam), 2);
+  } else { drawTurbo(); drawJoy(); }
   // Minikarte
-  const mw = 54, mh = 34, mx = W - mw - 4, my = H - mh - 4, range = viewR() * 2.4, sc = (mw / 2) / range;
+  const mw = 54, mh = 34, mx = W - mw - 4, my = I.touch ? 15 : H - mh - 4, range = viewR() * 2.4, sc = (mw / 2) / range;
   ctx.fillStyle = 'rgba(10,6,20,.6)'; ctx.fillRect(mx, my, mw, mh);
   ctx.fillStyle = '#ffffff22'; ctx.fillRect(mx, my, mw, 1); ctx.fillRect(mx, my + mh - 1, mw, 1); ctx.fillRect(mx, my, 1, mh); ctx.fillRect(mx + mw - 1, my, 1, mh);
   const dot = (x, y, col, sz) => {
@@ -1302,8 +1389,8 @@ function draw() {
     T_(ctx, 'BESTE STUFE: ' + Math.min(7, bestStage), W / 2, 90, '#ffffffaa', 1, 'center');
     T_(ctx, 'BESTE COMBO ×' + P.bestCombo, W / 2, 100, '#ff9a3a', 1, 'center');
     if (deadT > 1) {
-      if (PX.button(ctx, 70, 116, 180, 16, 'STUFE ' + (stage + 1) + ' NOCHMAL VERSUCHEN')) continueRun();
-      if (PX.button(ctx, 70, 138, 180, 14, 'GANZ VON VORN (SPEEDRUN)', '#7ad1ff')) newRun();
+      if (PX.button(ctx, CX + 70, 116, 180, 16, 'STUFE ' + (stage + 1) + ' NOCHMAL VERSUCHEN')) continueRun();
+      if (PX.button(ctx, CX + 70, 138, 180, 14, 'GANZ VON VORN (SPEEDRUN)', '#7ad1ff')) newRun();
     }
   }
   if (state === 'win') {
@@ -1326,12 +1413,12 @@ function drawTitle() {
   const n = STAGES.length;
   for (let i = 0; i < n; i++) {
     const s = sprite(STAGES[i].player, 'happy', Math.floor(T * 4 + i) % 2).r;
-    const sz = 14 + i * 3, x = 16 + i * 42 - (i * 3) / 2, y = 100 - sz / 2 + (i === idx ? Math.sin(T * 8) * 3 : 0);
+    const sz = 14 + i * 3, x = CX + 16 + i * 42 - (i * 3) / 2, y = 100 - sz / 2 + (i === idx ? Math.sin(T * 8) * 3 : 0);
     ctx.drawImage(s, Math.round(x), Math.round(y), sz, sz);
     if (i < n - 1) T_(ctx, '→', x + sz + 4, 98, '#ffffff88', 1, 'left', null);
   }
   T_(ctx, STAGES[idx].you, W / 2, 124, '#ffe066', 1, 'center');
-  T_(ctx, I.touch ? 'FINGER = STEUERN • KNOPF LINKS = TURBO' : 'MAUS = STEUERN • KLICK HALTEN = TURBO', W / 2, 140, '#ffffffbb', 1, 'center');
+  T_(ctx, I.touch ? 'JOYSTICK RECHTS = STEUERN • BLITZ LINKS = TURBO' : 'MAUS = STEUERN • KLICK HALTEN = TURBO', W / 2, 140, '#ffffffbb', 1, 'center');
   T_(ctx, 'BESTE STUFE ' + Math.min(7, bestStage) + (bestTime ? ' • BESTZEIT ' + fmtTime(bestTime) : ''), W / 2, 150, '#7dff7d', 1, 'center');
   T_(ctx, 'TIPPEN ZUM STARTEN', W / 2, 164, Math.floor(T * 3) % 2 ? '#fff' : '#ffe066', 1, 'center');
 }
@@ -1357,7 +1444,7 @@ if (fsOK && !standalone) { const b = document.getElementById('fs-menu'); b.hidde
 function startGame(k) {
   goFull();
   document.getElementById('menu').remove();
-  const a = document.createElement('a'); a.id = 'back'; a.href = '#'; a.textContent = '← MENÜ';
+  const a = document.createElement('a'); a.id = 'back'; a.href = '#'; a.textContent = '←'; a.title = 'Menü';
   a.onclick = e => { e.preventDefault(); try { history.replaceState(null, '', location.pathname); } catch (_) { location.hash = ''; } location.reload(); };
   document.body.appendChild(a);
   if (fsOK && !standalone) { const f = document.createElement('button'); f.id = 'fsbtn'; f.textContent = '⛶'; f.title = 'Vollbild'; f.onclick = toggleFull; document.body.appendChild(f); }
